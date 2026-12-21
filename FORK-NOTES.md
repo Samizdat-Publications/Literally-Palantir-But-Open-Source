@@ -29,7 +29,8 @@ tests. Everything listed as kept below is still in place.
 
 - Upstream removed its README-wording tests, so three of the four test edits we
   carried are gone (`drawTool`, `railFeedsDocs`, `transitQa`). We still edit
-  `scenePolicy.test.mjs` and `frameRateView.test.mjs`.
+  `scenePolicy.test.mjs` and `frameRateView.test.mjs`, and now point
+  `src/proxy-header-sets.test.mjs` at `README.upstream.md` for its proxy recipes.
 - Node 26 is no longer accepted by `package.json`; use 24.14 or newer in 24.x.
 - No environment variable was removed. New optional ones: `OPENAQ_API_KEY`,
   `AIR_QUALITY_FIELD_DIR`, `GEV_RATELIMIT_ADSBDB_PER_MIN`,

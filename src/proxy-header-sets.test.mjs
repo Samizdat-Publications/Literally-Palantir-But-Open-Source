@@ -17,7 +17,7 @@ function recipe(file) {
   return paragraphs[0];
 }
 
-for (const file of ['README.md', 'SECURITY.md']) {
+for (const file of ['README.upstream.md', 'SECURITY.md']) {
   test(`the Caddy recipe in ${file} yields a header set the trusted gate admits`, () => {
     const removed = [...recipe(file).matchAll(/header_up -([A-Za-z-]+)/g)].map((m) => m[1].toLowerCase());
     const headers = Object.fromEntries(Object.entries(caddyDefault).filter(([k]) => !removed.includes(k)));
