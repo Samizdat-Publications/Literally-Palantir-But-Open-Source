@@ -13,11 +13,31 @@ repository rather than a GitHub fork. Everything is upstream's work except the K
 | upstream commit date | 24 August 2026 |
 | upstream history | 4 commits, imported in full |
 | imported | 26 August 2026 |
-| last upstream sync | `d9d79ebc4` on 11/21/2026 (5,332 upstream commits) |
+| last upstream sync | `9ab52d643` on 12/21/2026 (3,866 upstream commits) |
+| sync before that | `d9d79ebc4` on 11/21/2026 (5,332 upstream commits) |
 | author | Bilawal Sidhu |
 
 The import kept upstream's full commit history rather than squashing it, so `git log`
 and `git blame` still attribute upstream's code to upstream.
+
+## Sync of 12/21/2026
+
+An ordinary `git merge upstream/main` of 3,866 commits, taking in upstream's
+v0.4.0 release and what has landed since. Seven files conflicted: `.gitignore`,
+`README.md`, `scripts/package-boundaries.json`, `SceneChromeView.vue` and three
+tests. Everything listed as kept below is still in place.
+
+- Upstream removed its README-wording tests, so three of the four test edits we
+  carried are gone (`drawTool`, `railFeedsDocs`, `transitQa`). We still edit
+  `scenePolicy.test.mjs` and `frameRateView.test.mjs`.
+- Node 26 is no longer accepted by `package.json`; use 24.14 or newer in 24.x.
+- No environment variable was removed. New optional ones: `OPENAQ_API_KEY`,
+  `AIR_QUALITY_FIELD_DIR`, `GEV_RATELIMIT_ADSBDB_PER_MIN`,
+  `GEV_TRUSTED_PROXY_IPS`, and `CCTV_*` switches for Singapore, Luxembourg,
+  Illinois, Spain and USGS river cameras.
+- Upstream now supports a git-ignored `scripts/package-boundaries.local.json`
+  for fork-only modules, but CI does not read it, so `keyholeTours.js` stays
+  registered in the tracked file.
 
 ## Sync of 11/21/2026
 
