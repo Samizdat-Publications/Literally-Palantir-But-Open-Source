@@ -12,7 +12,8 @@ import * as Cesium from 'cesium';
 import { CockpitViewController } from './cockpitController.js';
 import { useCockpitStore } from './stores/cockpit.js';
 import CockpitView from './views/CockpitView.vue';
-import ContextView from './views/ContextView.vue';
+import IntelHudView from './views/IntelHudView.vue';
+import { rideFaceFor } from './rideFace.js';
 import { cockpitSubjectProviders } from '../cockpitSubjectProviders.js';
 import { getLocale, setLocale } from '../i18n/index.js';
 import { COCKPIT_GROUND_WAIT_TIMEOUT_MS } from './cockpitPresentation.js';
@@ -135,7 +136,7 @@ function fixture(
   const host = document.body.appendChild(document.createElement('div'));
   const pinia = createPinia();
   const app = createApp(
-    defineComponent(() => () => [h(ContextView), h(CockpitView)]),
+    defineComponent(() => () => [h(IntelHudView), h(CockpitView)]),
   ).use(pinia);
   app.mount(host);
   const store = useCockpitStore(pinia);
@@ -342,11 +343,24 @@ test('a provider candidate offers its own entry face; a shut gate hides it', asy
   const { $, cockpit, store } = fixture(t, { providers: [ride] });
   cockpit.syncEntry();
   await nextTick();
-  const entry = $('#cockpit-entry');
-  assert.equal(entry.hidden, false);
-  assert.match(entry.textContent, /commute/);
-  assert.match(entry.textContent, /RIDE/);
+  assert.equal(store.presence.entryAvailable, true);
+  assert.deepEqual(store.presence.entryFace, {
+    icon: 'commute',
+    label: 'RIDE',
+  });
   assert.equal(store.presence.entryKind, 'example-kind');
+  assert.equal(store.presence.entryLayerId, 'example-layer');
+  // The item's card leads with the provider's own face, not the cab view.
+  const card = { layerId: 'example-layer', identity: { id: 'a1' } };
+  assert.deepEqual(rideFaceFor(card, store.presence), {
+    icon: 'commute',
+    label: 'RIDE',
+  });
+  assert.equal(
+    rideFaceFor({ ...card, identity: { id: 'other' } }, store.presence).label,
+    'Cab view',
+    "another item's card does not borrow the face",
+  );
   // A candidate may bring its own face.
   ride.subject.candidate = {
     id: 'a2',
@@ -355,18 +369,28 @@ test('a provider candidate offers its own entry face; a shut gate hides it', asy
   };
   cockpit.syncEntry();
   await nextTick();
-  assert.match(entry.textContent, /tram/);
-  assert.match(entry.textContent, /BOARD/);
+  assert.deepEqual(store.presence.entryFace, { icon: 'tram', label: 'BOARD' });
+  assert.deepEqual(
+    rideFaceFor(
+      { layerId: 'example-layer', identity: { id: 'a2' } },
+      store.presence,
+    ),
+    { icon: 'tram', label: 'BOARD' },
+  );
   ride.subject.allowed = false;
   cockpit.syncEntry();
   await nextTick();
-  assert.equal(entry.hidden, true, "the provider's own rule shuts entry");
+  assert.equal(
+    store.presence.entryAvailable,
+    false,
+    "the provider's own rule shuts entry",
+  );
   assert.equal(cockpit.enter(), false);
   ride.subject.allowed = true;
   ride.subject.candidate = null;
   cockpit.syncEntry();
   await nextTick();
-  assert.equal(entry.hidden, true, 'no candidate, no entry');
+  assert.equal(store.presence.entryAvailable, false, 'no candidate, no entry');
 });
 
 test('entry holds the subject, takes the camera and shows the generic HUD', async (t) => {
@@ -377,7 +401,7 @@ test('entry holds the subject, takes the camera and shows the generic HUD', asyn
   });
   cockpit.syncEntry();
   await nextTick();
-  $('#cockpit-entry').click();
+  cockpit.enter();
   await settle();
   assert.equal(cockpit.active, true);
   assert.equal(cockpit.subjectKind, 'example-kind');
@@ -867,13 +891,13 @@ test('a class-based provider keeps its `this` from entry to release', async (t) 
     }
   }
   const ride = new Ride();
-  const { $, cockpit, warned } = fixture(t, {
+  const { $, cockpit, store, warned } = fixture(t, {
     providers: [{ definition: ride }],
   });
   cockpit.syncEntry();
   await nextTick();
-  assert.match($('#cockpit-entry').textContent, /RIDE/);
-  $('#cockpit-entry').click();
+  assert.equal(store.presence.entryFace?.label, 'RIDE');
+  cockpit.enter();
   await settle();
   assert.equal(cockpit.active, true);
   assert.equal($('#cockpit-callsign').textContent, 'RIDE a1');
@@ -1054,14 +1078,14 @@ test('a provider’s labels, entry face and look follow a change of language', a
       aheadLabel: german() ? 'Nach vorn sehen' : 'Look ahead',
     }),
   });
-  const { $, cockpit } = fixture(t, { providers: [ride] });
+  const { $, cockpit, store } = fixture(t, { providers: [ride] });
   cockpit.syncEntry();
   await nextTick();
-  assert.match($('#cockpit-entry').textContent, /RIDE/);
+  assert.equal(store.presence.entryFace?.label, 'RIDE');
   // On the entry, before the view.
   setLocale('de');
   await settle();
-  assert.match($('#cockpit-entry').textContent, /FAHRT/);
+  assert.equal(store.presence.entryFace?.label, 'FAHRT');
   setLocale('en');
   await settle();
   assert.equal(cockpit.enter(), true);
@@ -1344,6 +1368,56 @@ test('the same double-click on the vessel alone enters its bridge', async (t) =>
   await settle();
   assert.equal(store.presence.active, true, 'the bridge is entered');
   assert.equal(cockpit.subjectKind, 'vessel');
+});
+
+// An aid to navigation or a distress beacon is selected on the vessels layer
+// like a vessel but has no bridge: no entry is offered and none is made. A
+// search-and-rescue aircraft keeps its view, and so does a ship whose type
+// names the buoys it works on.
+test('a selected fixed mark offers no bridge view and cannot be entered', async (t) => {
+  manualClock(t, 10_000);
+  for (const mmsi of ['992351234', '970123456']) {
+    const { cockpit, store } = fixture(t, {
+      vessel: { ...VESSEL, id: mmsi, mmsi, type: '', speed: 0 },
+    });
+    cockpit.syncEntry();
+    await nextTick();
+    assert.equal(store.presence.entryAvailable, false, mmsi);
+    assert.equal(cockpit.enter(), false, mmsi);
+    assert.equal(cockpit.enter({ kind: 'vessel' }), false, mmsi);
+    assert.equal(store.presence.active, false, mmsi);
+  }
+  for (const [mmsi, type] of [
+    ['111232500', ''],
+    ['235000002', 'Buoy Handling Vessel'],
+  ]) {
+    const { cockpit, store } = fixture(t, {
+      vessel: { ...VESSEL, id: mmsi, mmsi, type },
+    });
+    cockpit.syncEntry();
+    await nextTick();
+    assert.equal(store.presence.entryAvailable, true, mmsi);
+    assert.equal(store.presence.entryKind, 'vessel');
+  }
+});
+
+// A ship's bridge whose next fix names it a coast station: what has no
+// bridge is left, as it would never have been entered.
+test('the bridge ends when its ship is found to be a station', async (t) => {
+  const clock = manualClock(t, 10_000);
+  const vessel = { ...VESSEL };
+  const { cockpit, store } = fixture(t, { vessel });
+  cockpit.syncEntry();
+  assert.equal(cockpit.enter(), true);
+  clock.advance(1000);
+  cockpit.update();
+  await nextTick();
+  assert.equal(store.presence.active, true, 'riding the ship');
+  vessel.type = 'Coast Station';
+  clock.advance(1000);
+  cockpit.update();
+  await nextTick();
+  assert.equal(store.presence.active, false, 'the bridge ended');
 });
 
 test("a moving vessel's first bridge update after entry stands the anchor on its fix", async (t) => {

@@ -17,10 +17,23 @@ import {
 } from './cctv/constants.js';
 import { sanitizeCctvRangeHeader } from './cctv/range.js';
 import { admitSameSiteKeyless } from './common/same-site.js';
+import { discardBody } from './common/http.js';
 import { PROXY_SIGNALS } from '../../src/localRequestGate.mjs';
 import { createHlsPuller, HlsCapacityError } from './cctv/stream.js';
 import { isMlitRiverAdjustmentImage } from './cctv/worldCameras.js';
+import {
+  LUXEMBOURG_SOURCE_KIND,
+  isLuxembourgUnavailableImage,
+} from './cctv/luxembourg.js';
+import {
+  ILLINOIS_SOURCE_KIND,
+  isIllinoisUnavailableImage,
+} from './cctv/illinois.js';
 import { ottawaAuthorizedFrameUrl } from './cctv/ottawa.js';
+import {
+  createSingaporeFrameResolver,
+  SINGAPORE_SOURCE_KIND,
+} from './cctv/singapore.js';
 import {
   GOOGLE_DEFAULT_PER_MIN,
   googleServerApiKey,
@@ -170,6 +183,24 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
     return request;
   }
 
+  /**
+   * Singapore frame links change with every snapshot, so the current link is
+   * looked up at frame time (one shared request at most once a minute; see
+   * ./cctv/singapore.js). The frame fetch gets what is left of the normal
+   * frame deadline, so a slow lookup cannot push the answer past it.
+   */
+  const resolveSingaporeFrameUrl = createSingaporeFrameResolver();
+  async function fetchSingaporeFrame(cameraId, catalogUrl) {
+    const startedAt = Date.now();
+    const frameUrl = await resolveSingaporeFrameUrl(cameraId, catalogUrl);
+    return fetchCctvImageFromUpstream(frameUrl, {
+      timeoutMs: Math.max(
+        1000,
+        CCTV_FRAME_FETCH_TIMEOUT_MS - (Date.now() - startedAt),
+      ),
+    });
+  }
+
   /** Update the health entry for a camera, evicting the oldest entry if at capacity. */
   const setHealth = (cameraId, patch) => {
     // Evict oldest entries if the health map grows beyond the cap
@@ -258,11 +289,7 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
       });
       const svType = cctvRasterImageType(svResp.headers.get('content-type'));
       if (!svResp.ok || !svType) {
-        try {
-          await svResp.body?.cancel();
-        } catch {
-          /* no-op */
-        }
+        await discardBody(svResp);
         return null;
       }
 
@@ -316,6 +343,7 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
               mountHeightM: source.mountHeightM,
               groundElevationM: source.groundElevationM,
               feedType: normalizeFeedType(source.feedType),
+              hasSnapshot: Boolean(source.snapshotUrl),
               sourceKind:
                 source.sourceKind || (source.url ? 'configured' : 'fallback'),
               sourceUrl: source.sourceUrl || '',
@@ -536,19 +564,11 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
             });
             if (downstream.closed) {
               // The headers arrived for a viewer who is no longer there.
-              try {
-                await upstream.body?.cancel();
-              } catch {
-                /* already closed */
-              }
+              await discardBody(upstream);
               return;
             }
             if (!upstream.ok) {
-              try {
-                await upstream.body?.cancel();
-              } catch {
-                /* already closed */
-              }
+              await discardBody(upstream);
               setHealth(cameraId, {
                 status: 'degraded',
                 sourceKind: 'upstream',
@@ -574,11 +594,7 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
               upstream.headers.get('content-type'),
             );
             if (!contentType) {
-              try {
-                await upstream.body?.cancel();
-              } catch {
-                /* already closed */
-              }
+              await discardBody(upstream);
               setHealth(cameraId, {
                 status: 'degraded',
                 sourceKind: 'upstream',
@@ -616,10 +632,10 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
             }
             const timedOut =
               error?.name === 'AbortError' || error?.name === 'TimeoutError';
-            // GET /api/cctv/health serializes `message`, and the CCTV panel
-            // renders it as a status label, so the raw error would leave the
-            // server by a different door than the sanitized body below and
-            // land on screen.
+            // GET /api/cctv/health serializes `message`, and the browser
+            // folds it into the active camera's meta line, so the raw error
+            // would leave the server by a different door than the sanitized
+            // body below and land on screen.
             //
             // The log line drops the text too, unlike the catch at the bottom
             // of this file: a media-fetch failure names the camera's upstream
@@ -666,6 +682,18 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
         const fov = Number(url.searchParams.get('fov') || source?.fovDeg);
         const pitch = Number(url.searchParams.get('pitch') || source?.pitchDeg);
 
+        // A live camera card asks only for its registered photo. Its request
+        // must neither change video health nor substitute a historical frame.
+        const snapshotOnly = url.searchParams.get('snapshotOnly') === '1';
+        if (
+          snapshotOnly &&
+          (!source?.snapshotUrl ||
+            !isVideoFeedType(normalizeFeedType(source.feedType)))
+        ) {
+          res.writeHead(404, { 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
         // Only use server-registered upstream URLs — never accept client-supplied URLs
         // (prevents SSRF via ?upstream= query parameter)
         const upstreamCandidate =
@@ -692,25 +720,59 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
                 )
               : source?.sourceKind === 'txdot-its'
                 ? await fetchTxdotSnapshot(upstreamCandidate)
-                : await fetchCctvImageFromUpstream(upstreamCandidate, {
-                    allowMjpeg: source?.sourceKind === 'taiwan-highway-motc',
-                  });
+                : source?.sourceKind === SINGAPORE_SOURCE_KIND
+                  ? await fetchSingaporeFrame(cameraId, upstreamCandidate)
+                  : await fetchCctvImageFromUpstream(upstreamCandidate, {
+                      allowMjpeg: source?.sourceKind === 'taiwan-highway-motc',
+                    });
+        // A docked still is labeled live. Only a current camera frame may load.
+        const liveOnly = url.searchParams.get('liveOnly') === '1';
         if (
+          (snapshotOnly && !upstreamImage?.ok) ||
+          (liveOnly && (!upstreamImage?.ok || upstreamImage.stale))
+        ) {
+          res.writeHead(503, { 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+        // A provider answers an offline camera with its own fixed picture. It
+        // is not a camera frame, so the card says so and health degrades.
+        const providerNotice =
           source?.sourceKind === 'mlit-river' &&
           isMlitRiverAdjustmentImage(upstreamImage)
-        ) {
+            ? {
+                status: 'CAMERA UNDER ADJUSTMENT',
+                label: source.provider || 'MLIT river cameras',
+                message: 'Provider camera under adjustment',
+              }
+            : (source?.sourceKind === LUXEMBOURG_SOURCE_KIND &&
+                  isLuxembourgUnavailableImage(upstreamImage)) ||
+                (source?.sourceKind === ILLINOIS_SOURCE_KIND &&
+                  isIllinoisUnavailableImage(upstreamImage))
+              ? {
+                  status: 'CAMERA UNAVAILABLE',
+                  label: source.provider,
+                  message: 'Provider reports the camera unavailable',
+                }
+              : null;
+        if (providerNotice) {
           const svg = buildSyntheticCctvSvg({
             cameraId,
             label,
             city,
-            status: 'CAMERA UNDER ADJUSTMENT',
+            status: providerNotice.status,
           });
           setHealth(cameraId, {
             status: 'degraded',
             sourceKind: 'snapshot',
-            label: source.provider || 'MLIT river cameras',
-            message: 'Provider camera under adjustment',
+            label: providerNotice.label,
+            message: providerNotice.message,
           });
+          if (liveOnly) {
+            res.writeHead(503, { 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
           res.writeHead(200, {
             'Content-Type': 'image/svg+xml',
             'Cache-Control': 'no-store',
@@ -738,16 +800,17 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
           return;
         }
         if (upstreamImage?.ok) {
-          setHealth(cameraId, {
-            status: upstreamImage.stale ? 'degraded' : 'ok',
-            sourceKind: 'snapshot',
-            label: source?.provider || 'Configured source',
-            message: upstreamImage.stale
-              ? 'Serving last snapshot; refresh failed'
-              : upstreamImage.cached
-                ? 'Cached snapshot active'
-                : 'Upstream snapshot active',
-          });
+          if (!snapshotOnly)
+            setHealth(cameraId, {
+              status: upstreamImage.stale ? 'degraded' : 'ok',
+              sourceKind: 'snapshot',
+              label: source?.provider || 'Configured source',
+              message: upstreamImage.stale
+                ? 'Serving last snapshot; refresh failed'
+                : upstreamImage.cached
+                  ? 'Cached snapshot active'
+                  : 'Upstream snapshot active',
+            });
           res.writeHead(200, {
             'Content-Type': upstreamImage.contentType,
             'Cache-Control': 'no-store',
@@ -827,6 +890,11 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
   };
   return {
     name: 'cctv-proxy',
+    // The catalog's size once it has been built (open data, no key).
+    api: {
+      readLayerCount: getCctvSources.cachedCount,
+      warmLayerCount: () => getCctvSources(),
+    },
     configureServer: installMiddleware,
     configurePreviewServer: installMiddleware,
   };

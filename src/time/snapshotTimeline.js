@@ -72,11 +72,15 @@ export function snapshotAnswer(snapshot) {
  * records carry fixes, the newest of them (`fixesReachMs`), and false (or
  * rejects) when it could not be; it must not apply anything once `signal` aborts. A
  * rejection named AbortError is a request the source dropped for a newer
- * one: it is not a failure, and nothing is cleared.
+ * one: it is not a failure, and nothing is cleared. `quiet` is true for a
+ * load of a time whose contacts are shown already (a move within the loaded
+ * fixes, a quiet reload): its failure leaves them as they are. A failure
+ * tells the clock's listeners (`coverageChanged`), so what waits on the
+ * layer's state at the time looks again.
  *
  * @param {{id: string, clock: ReturnType<typeof import('./worldClock.js').createWorldClock>,
  *   source: () => object|null,
- *   load: (atMs: number, options: {signal: AbortSignal, replace: boolean}) =>
+ *   load: (atMs: number, options: {signal: AbortSignal, replace: boolean, quiet: boolean}) =>
  *     Promise<boolean|{reachMs: number}>,
  *   clear: () => void, resumeLive: () => boolean|Promise<boolean>,
  *   now?: () => number, setTimeout?: typeof globalThis.setTimeout,
@@ -120,6 +124,9 @@ export function createSnapshotTimeline({
   let retryTimer = null;
   // Each return to live; an answer to an older one is dropped.
   let handovers = 0;
+  // A quiet reload of the time shown (`reloadShown`) is owed until one
+  // answers, so a failed one is asked again while the clock stays paused.
+  let refreshOwed = false;
   // How far the fixes of each snapshot applied since the last jump reach.
   const reaches = new Map();
 
@@ -173,7 +180,9 @@ export function createSnapshotTimeline({
   // Drop what loads; nothing that answers afterwards applies.
   const cancel = () => {
     sequence += 1;
+    refreshOwed = false;
     inflight?.controller.abort();
+    inflight?.settle(false);
     inflight = null;
     capped = false;
     stopWaiting();
@@ -190,10 +199,18 @@ export function createSnapshotTimeline({
   function request(atMs, replace, quiet = false) {
     // One load at a time: an older one is dropped before a newer starts.
     inflight?.controller.abort();
+    inflight?.settle(false);
     const mine = ++sequence;
     const controller = new AbortController();
-    inflight = { atMs, controller, quiet };
+    // Settles once this load ends: true when it was applied, false when it
+    // failed or was dropped.
+    let settle;
+    const done = new Promise((resolve) => {
+      settle = resolve;
+    });
+    inflight = { atMs, controller, quiet, done, settle };
     const failed = () => {
+      settle(false);
       inflight = null;
       // A time that could not be shown shows nothing, not another time.
       if (replace && !quiet) clearOnce();
@@ -207,11 +224,15 @@ export function createSnapshotTimeline({
         retryTimer = null;
         resume();
       }, SNAPSHOT_RETRY_MS);
+      // What the layer reports of the time changed: whoever waits on the
+      // clock for it looks again.
+      clock.coverageChanged();
     };
     // The source dropped this request for a newer one of its own: nothing
     // failed, so nothing is cleared or held back; the time is asked for again
     // as the clock next moves, or shortly.
     const superseded = () => {
+      settle(false);
       inflight = null;
       if (quiet) scrubbed = null;
       stopRetry();
@@ -221,15 +242,32 @@ export function createSnapshotTimeline({
       }, SNAPSHOT_RETRY_MS);
     };
     Promise.resolve()
-      .then(() => load(atMs, { signal: controller.signal, replace }))
+      .then(() =>
+        load(atMs, {
+          signal: controller.signal,
+          replace,
+          quiet,
+          // The rows are planned as they apply: what they tell is known by
+          // then, not only once the load answers.
+          applying: () => {
+            if (mine === sequence && !controller.signal.aborted)
+              held(atMs, replace);
+          },
+        }),
+      )
       .then(
         (applied) => {
-          if (mine !== sequence || controller.signal.aborted) return;
+          if (mine !== sequence || controller.signal.aborted) {
+            settle(false);
+            return;
+          }
           if (applied === false) {
             failed();
             return;
           }
+          settle(true);
           inflight = null;
+          if (replace) refreshOwed = false;
           held(atMs, replace, applied?.reachMs);
           empty = false;
           capped = false;
@@ -237,7 +275,10 @@ export function createSnapshotTimeline({
           follow(clock.getState());
         },
         (error) => {
-          if (mine !== sequence || controller.signal.aborted) return;
+          if (mine !== sequence || controller.signal.aborted) {
+            settle(false);
+            return;
+          }
           if (error?.name === 'AbortError') {
             superseded();
             return;
@@ -282,6 +323,10 @@ export function createSnapshotTimeline({
   function resume() {
     if (!started) return;
     const state = clock.getState();
+    if (refreshOwed && !state.live && !state.playing) {
+      reloadShown({ quiet: true });
+      return;
+    }
     if (!state.live && wasActive && heldAt(state.timeMs))
       scrubTo(state.timeMs, state);
     else follow(state);
@@ -356,6 +401,14 @@ export function createSnapshotTimeline({
       return;
     }
     const hold = lead === null ? null : holdAt(covered);
+    // Play drops a quiet reload of the paused time: the steps it needs load
+    // and are waited for as ever, around what is asked for now.
+    if (inflight?.refresh && playsOn(state)) {
+      inflight.controller.abort();
+      inflight.settle(false);
+      inflight = null;
+      refreshOwed = false;
+    }
     if (inflight) {
       // With fixes past the newest snapshot, play waits only at their end.
       const waitsAt =
@@ -477,11 +530,38 @@ export function createSnapshotTimeline({
     } else keepUp(timeMs, state);
   }
 
-  /** Load the time shown afresh. */
-  function reloadShown() {
-    if (!started || clock.isLive()) return;
+  /**
+   * Load the time shown afresh. Resolves true once the snapshot it asked for
+   * is applied; false when it failed or was dropped, or nothing was asked
+   * for (not following the clock); true when the time shown is outside what
+   * the source covers, which shows nothing.
+   * @returns {Promise<boolean>}
+   */
+  function reloadShown({ quiet = false } = {}) {
+    if (!started || clock.isLive()) return Promise.resolve(false);
     failedUntil = -Infinity;
-    jumpTo(clock.getState().timeMs);
+    const timeMs = clock.getState().timeMs;
+    const covered = quiet && lead !== null ? span() : null;
+    if (covered && within(timeMs, covered)) {
+      // Shown already: its contacts stay until the answer replaces them, so
+      // play does not wait for it and a failure clears nothing.
+      refreshOwed = true;
+      request(Math.max(covered.start, stepAtOrBefore(timeMs)), true, true);
+      if (inflight) inflight.refresh = true;
+      return inflight?.done ?? Promise.resolve(true);
+    }
+    jumpTo(timeMs);
+    return inflight?.done ?? Promise.resolve(true);
+  }
+
+  function knowsAt(timeMs) {
+    return (
+      started &&
+      lead !== null &&
+      base !== null &&
+      timeMs >= base - (timeline.spanMs || 0) &&
+      timeMs <= lead + (timeline.spanMs || 0)
+    );
   }
 
   return {
@@ -491,6 +571,41 @@ export function createSnapshotTimeline({
     },
     /** Whether the layer shows the snapshots this loads instead of polling. */
     active: () => started && !clock.isLive(),
+    /**
+     * Whether the snapshots loaded since the last jump tell who was there at
+     * `timeMs`: where their fixes reach, a span either side of them (as
+     * `heldAt`), from as soon as a snapshot's rows apply. Outside it (a scrub past what is loaded, while the snapshot for
+     * the time loads) a contact before its first fix may well have been
+     * there, so it is held at its nearest fix, not hidden, until that
+     * snapshot lands and replaces it.
+     * @param {number} timeMs
+     * @returns {boolean}
+     */
+    knowsAt,
+    /**
+     * Whether the rows applied still place contacts at `timeMs` as play
+     * would: as `knowsAt`, but ending where the newest snapshot's fixes
+     * actually reach when that is short of its span (where play holds,
+     * `holdAt`). Past it, play has run beyond what is loaded.
+     * @param {number} timeMs
+     * @returns {boolean}
+     */
+    reachesAt(timeMs) {
+      if (!knowsAt(timeMs)) return false;
+      const carried = reaches.get(lead);
+      return !Number.isFinite(carried) || timeMs <= Math.max(lead, carried);
+    },
+    /**
+     * The time the source covers while the layer follows the clock,
+     * `{start, end}` in epoch ms; null when it does not follow the clock or
+     * the coverage is not known yet.
+     * @returns {{start: number, end: number}|null}
+     */
+    coverage: () => {
+      if (!started) return null;
+      const covered = span();
+      return covered ? { start: covered.start, end: covered.end } : null;
+    },
     /** The layer is on: follow the clock if its source declares a timeline. */
     start() {
       if (started) return;
@@ -511,15 +626,17 @@ export function createSnapshotTimeline({
         clock.subscribe(follow),
       ];
       // A source tells of new coverage, or of a better answer for times it
-      // has answered; paused, a time already shown is loaded again.
+      // has answered; paused, a time already shown is loaded again, quietly:
+      // a play pressed meanwhile goes on with what is shown.
       const unsubscribe = timeline.subscribe?.(() => {
         clock.coverageChanged();
-        if (!clock.isPlaying() && lead !== null && !inflight) reloadShown();
+        if (!clock.isPlaying() && lead !== null && !inflight)
+          reloadShown({ quiet: true });
       });
       if (typeof unsubscribe === 'function') releases.push(unsubscribe);
       follow(clock.getState());
     },
-    /** Load the time shown afresh, as when the area the layer asks for moved. */
+    /** Load the time shown afresh, as when the area the layer asks for moved; see reloadShown. */
     reload: () => reloadShown(),
     /** The layer is off: stop following and drop what loads. */
     stop() {
