@@ -12,7 +12,7 @@ KEYHOLE, a fork of Bilawal Sidhu's God's Eye View, the live 3D globe of public s
 > **This is a fork.** Nearly everything here is the work of **[Bilawal Sidhu](https://github.com/bilawalsidhu)** and the God's Eye View community. Bilawal created **[God's Eye View](https://github.com/bilawalsidhu/gods-eye-view)** and released it as open source under the MIT License in August 2026.
 >
 > - Original project: **https://github.com/bilawalsidhu/gods-eye-view** (official site [godseyeview.ai](https://godseyeview.ai))
-> - First imported from upstream commit `880a672` (08/24/2026), and synced to upstream commit `d9d79eb` on 11/21/2026, both with full commit history, so `git log` and `git blame` still credit upstream's authors for their code.
+> - First imported from upstream commit `880a672` (08/24/2026), and last synced to upstream commit `9ab52d6` (after v0.4.0) on 12/21/2026, with full commit history, so `git log` and `git blame` still credit upstream's authors for their code.
 > - If you want God's Eye View itself, the latest features, or to contribute to it, go to the original repository. It is far more active than this fork.
 >
 > God's Eye View™ is a trademark of Metaversity LLC, used under license by Halfpixel, Inc. This fork uses its own name, KEYHOLE, after the KH reconnaissance satellites and after Keyhole Inc., whose software became Google Earth. Its main purpose is to add correlation data layers from [Strange Signals](https://github.com/Samizdat-Publications/strange-signals). It is not affiliated with, endorsed by, or reviewed by Bilawal Sidhu, Metaversity LLC or Halfpixel, Inc., and it has no connection to Palantir Technologies; the repository name is a tongue-in-cheek nod to the kind of tool this is.
@@ -62,7 +62,7 @@ This fork keeps its own code in separate files where it can (the tours are one m
 
 ## Run it locally
 
-Requires Node.js 24.14 or newer within 24.x, or 26.x. No key is needed to start: without one the globe runs in 2D on Esri imagery. A Google Maps API key adds the photorealistic 3D city mesh. [SETUP.md](SETUP.md) lists the optional keys and what each one adds.
+Requires Node.js 24.14 or newer within 24.x. No key is needed to start: without one the globe runs in 2D on Esri imagery. A Google Maps API key adds the photorealistic 3D city mesh. [SETUP.md](SETUP.md) lists the optional keys and what each one adds.
 
 ```
 git clone https://github.com/Samizdat-Publications/Literally-Palantir-But-Open-Source.git

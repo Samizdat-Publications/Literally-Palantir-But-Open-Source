@@ -11,8 +11,9 @@ with a key, keyless Esri imagery without), about 40 live data layers, sensor
 shaders, a director/stories system, and OpenAI or Gemini voice agents.
 
 On 11/21/2026 the fork was synced to upstream `d9d79eb` (5,332 upstream commits
-since our 08/24/2026 import). Upstream's tree was taken wholesale; our earlier
-code changes were dropped. What we carry on top is small on purpose, so the
+since our 08/24/2026 import), and on 12/21/2026 to `9ab52d643` (3,866 more,
+past v0.4.0). In the first sync upstream's tree was taken wholesale and our
+earlier code changes were dropped; the second was an ordinary merge. What we carry on top is small on purpose, so the
 next `git merge upstream/main` stays easy. `FORK-NOTES.md` has the list.
 
 Upstream is now JavaScript with **Vue 3** views (`src/ui/views/*.vue`), a
@@ -24,9 +25,9 @@ three-line re-export of `server/standalone/vite.config.js`), i18n through
 
 | | |
 |---|---|
-| **Node** | `>=24.14.0 <25 \|\| >=26 <27` (package.json `engines`). |
+| **Node** | `>=24.14.0 <25` (package.json `engines`). |
 | **Dev server** | `npm run dev -- --host localhost --port 4300` (upstream default is 4173; in the in-app browser 4173 has a stale service worker from another project). |
-| **Tests** | `npm test` crashes on Windows with `ENAMETOOLONG`: `scripts/run-unit-tests.mjs` passes all ~1,300 test paths in one spawn, over the 32 KB command-line limit. Run the same plan in chunks (see the PR that did the 11/21/2026 sync for the script), or fix it upstream. Expect 17 Windows-only failures in upstream's architecture tests (render contract, unbound factories, input ownership, heights, Cesium internals): they compare `src\...` paths against forward-slash lists. Do not run the suite while a dev server compiles; load causes dozens of spurious timeouts. Three upstream tests that check README facts were pointed at `README.upstream.md`. |
+| **Tests** | Plain `npm test` crashes on Windows with `ENAMETOOLONG`: it passes all ~2,000 test paths in one spawn, over the 32 KB command-line limit. Run the four shares instead: `npm test -- --shard 1/4` through `4/4` (what CI does). At the 11/21/2026 sync 17 of upstream's architecture tests (render contract, unbound factories, input ownership, heights, Cesium internals) failed on this Windows PC and passed on CI's Linux: they compare `src\...` paths against forward-slash lists. Do not run the suite while a dev server compiles or the PC is busy; load causes dozens of spurious timeouts. CI on a draft PR is the reliable full run. |
 | **Keys** | None required. Without `GOOGLE_MAPS_API_KEY` the globe starts in 2D on Esri imagery. |
 
 ## The user's environment

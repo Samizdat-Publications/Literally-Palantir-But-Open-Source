@@ -5,6 +5,7 @@ import { formatDate, t } from '../../../i18n/index.js';
 import { useWorldTimeStore } from '../../stores/worldTime.js';
 import UiButton from '../../kit/UiButton.vue';
 import UiIcon from '../../kit/UiIcon.vue';
+import { vRootClass } from '../../rail/rootClass.js';
 import UiSelect from '../../kit/UiSelect.js';
 
 // The world timeline: play and pause and the speed on the left, a track
@@ -17,8 +18,21 @@ import UiSelect from '../../kit/UiSelect.js';
 // while a layer with a time of its own (weather, satellites, launches,
 // or one a host follows) is on with time to show; with only live feeds such
 // as flights on, the bar stays hidden.
+const props = defineProps({
+  // false: the page draws its own controls over the bar, which keeps its place
+  // and its size; these controls then stay as they are as the clock moves,
+  // and follow it again, at its time, once true.
+  controls: { type: Boolean, default: true },
+});
 const store = useWorldTimeStore();
-const { time, speed } = storeToRefs(store);
+const { time: clockTime, speed } = storeToRefs(store);
+// The time the controls show: the clock's, or with the controls off, the last
+// they showed with a track, so a tick of the clock draws nothing.
+let shownTime = null;
+const time = computed(() => {
+  if (props.controls || !shownTime?.span) shownTime = clockTime.value;
+  return shownTime;
+});
 const speeds = computed(() => [
   { value: 'real', label: t('Real-time') },
   { value: 'minute', label: t('1 min/s') },
@@ -91,6 +105,12 @@ watch(
 );
 onBeforeUnmount(() => clearTimeout(waitTimer));
 const span = computed(() => time.value.span);
+// Whether the bar shows, with its controls or without. The template reads this
+// rather than `time`, which is a new value at every clock tick: hidden, the bar
+// is not drawn again for one.
+const visible = computed(() =>
+  Boolean(clockTime.value.supported && clockTime.value.span),
+);
 // Where the handle is, or null with no track.
 const at = computed(() => {
   if (!span.value) return null;
@@ -400,7 +420,7 @@ const onKey = (event) => {
 </script>
 
 <template>
-  <div v-if="time.supported && time.span" id="world-timeline" role="group" :aria-label="t('World time')"
+  <div v-if="visible" id="world-timeline" v-root-class="{ 'has-world-timeline': true }" role="group" :aria-label="t('World time')"
     ><UiButton class="world-timeline-play" :label="time.playing ? t('Pause') : t('Play')" @click="store.togglePlay()"
       ><UiIcon :name="time.playing ? 'pause' : 'play_arrow'" :size="20" /></UiButton
     ><UiSelect class="gev-field gev-field--compact world-timeline-speed" :aria-label="t('Play speed')" :title="t('Play speed')" :options="speeds" :model-value="speed" @update:model-value="store.setSpeed($event)"

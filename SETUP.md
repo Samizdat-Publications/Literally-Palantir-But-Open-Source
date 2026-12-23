@@ -10,7 +10,7 @@ maintained reference; this file is the short version.
 
 | | |
 |---|---|
-| **Node.js** | 24.14 or newer within 24.x, or 26.x. Enforced by `package.json`. |
+| **Node.js** | 24.14 or newer within 24.x (upstream dropped 26.x in the 12/21/2026 sync). Enforced by `package.json`. |
 | **Browser** | Anything with WebGL2 (current Chrome, Edge, Safari, Firefox). |
 
 ## 2. Run it

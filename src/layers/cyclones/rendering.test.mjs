@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromDegrees } from '../../geo/ellipsoid.js';
 import { sphereFromPoints } from '../../geo/sphere.js';
+import { hexColor } from '../../render/color.js';
 import { bindFakeDraw } from '../../testSupport/fakeDrawPort.mjs';
+import {
+  fakeGroundFloor,
+  settleFloors,
+} from '../../testSupport/fakeGroundFloor.mjs';
 import { CYCLONE_SET_PREFIX, createCycloneRendering } from './rendering.js';
 import {
   CYCLONE_ACCENT,
@@ -35,14 +40,15 @@ function overlayRecorder() {
   };
 }
 
-/** A rendering on a viewer bound to a fake draw port. */
-function harness() {
+/** A rendering on a viewer bound to a fake draw port, on `groundFloor` if given. */
+function harness({ groundFloor } = {}) {
   const viewer = {};
   const { draw, unbind } = bindFakeDraw(viewer);
   const overlay = overlayRecorder();
   const rendering = createCycloneRendering({
     viewer,
     overlayHost: overlay.host,
+    ...(groundFloor ? { groundFloor } : {}),
   });
   const sets = {};
   for (const kind of ['points', 'lines', 'cones'])
@@ -164,7 +170,7 @@ test('advisory geometry keeps polygon parts, holes and geographic seam coordinat
   assert.equal(cones[0].geometry.rings[0][1].lon, -178);
   for (const cone of cones) {
     assert.equal(cone.height, 'clampGround');
-    assert.equal(cone.fill, 'rgba(127,230,237,0.16)');
+    assert.deepEqual(cone.fill, hexColor('#7fe6ed', 0.16));
     assert.equal(cone.outline, undefined, 'outlines are lines of their own');
     assert.equal(cone.extrudedHeight, undefined);
   }
@@ -182,7 +188,7 @@ test('advisory geometry keeps polygon parts, holes and geographic seam coordinat
     assert.equal(outline.widthPx, 1);
     assert.deepEqual(outline.style, {
       kind: 'solid',
-      color: 'rgba(127,230,237,0.55)',
+      color: hexColor('#7fe6ed', 0.55),
     });
   }
   const track = lines.find((line) => line.id === 'cyclone:ep152026:track:0');
@@ -212,14 +218,12 @@ test('advisory geometry keeps polygon parts, holes and geographic seam coordinat
     cones: 2,
     dangerAreas: 0,
     forecastPoints: 1,
-    dataSources: 1,
-    entities: 8,
+    items: 8,
     selectedId: null,
-    timerActive: false,
   });
   h.rendering.destroy();
   assert.ok(Object.values(h.sets).every((record) => record.disposed));
-  assert.equal(h.rendering.getDiagnostics().entities, 0);
+  assert.equal(h.rendering.getDiagnostics().items, 0);
 });
 
 test('selection redraws the centers and labels; an unchanged one is quiet', async () => {
@@ -360,7 +364,7 @@ test('an empty advisory after a full one leaves nothing drawn', async () => {
   h.rendering.setSelection('ep152026');
   assert.equal(await h.rendering.setSnapshot({ storms: [] }), true);
   assert.deepEqual(h.items(), []);
-  assert.equal(h.rendering.getDiagnostics().entities, 0);
+  assert.equal(h.rendering.getDiagnostics().items, 0);
   h.rendering.destroy();
   h.rendering.setSelection('ep152026');
 });
@@ -378,10 +382,8 @@ test('clear empties the sets and a later advisory draws again', async () => {
     cones: 0,
     dangerAreas: 0,
     forecastPoints: 0,
-    dataSources: 0,
-    entities: 0,
+    items: 0,
     selectedId: null,
-    timerActive: false,
   });
   await h.rendering.setSnapshot({ storms: [storm()] });
   assert.equal(h.items().length, 8);
@@ -415,9 +417,11 @@ test('labels publish committed anchors to the shared overlay and follow selectio
     'no selection, no lead-hour labels',
   );
   assert.equal(h.overlay.entry('storm:near').title, 'Near');
+  // A getter read each frame: the point as drawn (here at height 0).
+  const xyz = (p) => ({ x: p.x, y: p.y, z: p.z });
   assert.deepEqual(
-    h.overlay.entry('storm:near').position,
-    anchor(point('cyclone:near:center')),
+    xyz(h.overlay.entry('storm:near').position()),
+    xyz(anchor(point('cyclone:near:center'))),
     'labels sit at the anchors the points use',
   );
   assert.equal(h.overlay.entry('storm:near').horizonCull, true);
@@ -426,8 +430,8 @@ test('labels publish committed anchors to the shared overlay and follow selectio
   assert.equal(h.overlay.entry('storm:near').variant, 'selected');
   assert.equal(h.overlay.entry('storm:ep152026').variant, 'card');
   assert.deepEqual(
-    h.overlay.entry('lead:near:12').position,
-    anchor(point('cyclone:near:forecast:1')),
+    xyz(h.overlay.entry('lead:near:12').position()),
+    xyz(anchor(point('cyclone:near:forecast:1'))),
   );
   assert.equal(h.overlay.entry('lead:near:12').maxDistance, 4_000_000);
   assert.equal(h.overlay.entry('lead:ep152026:12'), null);
@@ -475,13 +479,13 @@ test('a JTWC danger area is drawn apart from any cone, with a dashed edge and it
   assert.equal(await h.rendering.setSnapshot({ storms: [jtwc] }), true);
   const [area] = [...h.sets.cones.items.values()];
   assert.equal(area.id, 'cyclone:sh042027:danger:0');
-  assert.equal(area.fill, 'rgba(255,177,92,0.12)');
+  assert.deepEqual(area.fill, hexColor('#ffb15c', 0.12));
   const outline = [...h.sets.lines.items.values()].find(
     (line) => line.id === 'cyclone:sh042027:danger:0:outline:0',
   );
   assert.deepEqual(outline.style, {
     kind: 'dash',
-    color: 'rgba(255,177,92,0.8)',
+    color: hexColor('#ffb15c', 0.8),
     length: 16,
   });
   const diagnostics = h.rendering.getDiagnostics();
@@ -498,5 +502,95 @@ test('a JTWC danger area is drawn apart from any cone, with a dashed edge and it
   assert.equal(name.title, '34-knot wind danger area');
   // On the area's edge, at the vertex nearest the middle forecast point.
   assert.deepEqual(name.position, fromDegrees(-178, 20, 0));
+  h.rendering.destroy();
+});
+
+const pointItems = (h) => [...h.sets.points.items.values()];
+
+test('on the ground floor, storm and forecast points are given their own floors, drawn over everything', async () => {
+  const floor = fakeGroundFloor();
+  const h = harness({ groundFloor: floor });
+  assert.equal(await h.rendering.setSnapshot({ storms: [storm()] }), true);
+  const points = pointItems(h);
+  assert.deepEqual(
+    points.map((point) => point.id),
+    ['cyclone:ep152026:center', 'cyclone:ep152026:forecast:1'],
+  );
+  for (const point of points) {
+    // Clamped with its floor: the renderer stands it there while the eye
+    // is far, and clamps it only up close.
+    assert.equal(point.height, 'clampGround', point.id);
+    assert.equal(point.floor, floor.heightAt(point.pos.lat), point.id);
+    assert.equal(point.pos.height, floor.heightAt(point.pos.lat), point.id);
+    assert.equal(point.disableDepthTest, Number.POSITIVE_INFINITY, point.id);
+  }
+  // Same look as before: the centre's size and colour, selected or not.
+  const center = h.sets.points.items.get('cyclone:ep152026:center');
+  assert.equal(center.pixelSize, CYCLONE_MARKER_PX.storm);
+  assert.equal(center.color, CYCLONE_ACCENT);
+  h.rendering.setSelection('ep152026');
+  const chosen = h.sets.points.items.get('cyclone:ep152026:center');
+  assert.equal(chosen.pixelSize, CYCLONE_MARKER_PX.selected);
+  assert.equal(chosen.height, 'clampGround');
+  assert.equal(chosen.floor, floor.heightAt(15));
+  await settleFloors();
+  assert.equal(floor.resolves.length, 0, 'warm floors are not asked for');
+  h.rendering.destroy();
+});
+
+test('a storm point waits for its floor, never at sea level, and stands on it once read', async () => {
+  const floor = fakeGroundFloor({ warm: false });
+  const h = harness({ groundFloor: floor });
+  assert.equal(await h.rendering.setSnapshot({ storms: [storm()] }), true);
+  assert.equal(pointItems(h).length, 0, 'no point before its floor');
+  // The tracks and cones drape on the ground meanwhile.
+  assert.ok(h.sets.lines.items.size > 0);
+  await settleFloors();
+  assert.deepEqual(floor.resolves.flat(), [
+    { lat: 15, lon: 179 },
+    { lat: 16, lon: -179 },
+  ]);
+  floor.release();
+  await settleFloors();
+  const points = pointItems(h);
+  assert.equal(points.length, 2, 'drawn once the floor is read');
+  for (const point of points) {
+    assert.equal(point.height, 'clampGround', point.id);
+    assert.equal(point.floor, floor.heightAt(point.pos.lat), point.id);
+  }
+  h.rendering.destroy();
+});
+
+test('a storm point whose floor read brings none is not asked again in a loop, and clamps to the drawn ground', async () => {
+  const floor = fakeGroundFloor({ warm: false, fails: true });
+  const h = harness({ groundFloor: floor });
+  await h.rendering.setSnapshot({ storms: [storm()] });
+  await settleFloors();
+  assert.equal(pointItems(h).length, 0, 'none before the first read');
+  floor.release();
+  await settleFloors();
+  floor.release();
+  await settleFloors();
+  assert.equal(
+    floor.resolves.length,
+    2,
+    'asked once more by the clamped redraw, then no more',
+  );
+  const points = pointItems(h);
+  assert.equal(points.length, 2);
+  for (const point of points) {
+    assert.equal(point.height, 'clampGround');
+    assert.equal(point.floor, undefined);
+    assert.equal(point.pos.height, 0);
+  }
+  h.rendering.destroy();
+});
+
+test('without a ground floor, storm points clamp to the drawn ground', async () => {
+  const h = harness();
+  await h.rendering.setSnapshot({ storms: [storm()] });
+  const points = pointItems(h);
+  assert.equal(points.length, 2);
+  for (const point of points) assert.equal(point.height, 'clampGround');
   h.rendering.destroy();
 });
